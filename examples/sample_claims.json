@@ -1,0 +1,1 @@
+{"claims":[{"check":{"kind":"command","target":"python -m unittest discover -s tests"},"text":"All unit tests in the demo project pass."},{"check":{"kind":"file_exists","target":"README.md"},"text":"The demo README exists."}]}

@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ProofCourt - claims on trial</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 820px; padding: 0 1rem; line-height: 1.5; }
+  h1 { margin-bottom: .2rem; }
+  .sub { color: #555; margin-top: 0; }
+  button { padding: .6rem 1.2rem; font-size: 1rem; cursor: pointer; }
+  textarea { width: 100%; min-height: 90px; margin: .6rem 0; }
+  .card { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+  .status { font-weight: 700; letter-spacing: .04em; }
+  .VERIFIED { color: #137333; } .REFUTED { color: #b3261e; }
+  .INCONCLUSIVE { color: #b06000; } .UNTESTED { color: #666; }
+  .evidence, .trace { font-size: .9rem; color: #333; }
+  code { background: #f2f2f2; padding: .1rem .3rem; border-radius: 4px; }
+</style>
+</head>
+<body>
+<h1>ProofCourt</h1>
+<p class="sub">AI agents make the claims. Deterministic evidence decides the verdict.
+No claim is verified on trust.</p>
+
+<button id="demo">Run the demo case</button>
+<p>Or paste an agent's report and see which claims can actually be tested:</p>
+<textarea id="text" placeholder="All tests pass. The bug is fixed. Everything is production ready."></textarea>
+<button id="verify">Verify pasted claims</button>
+
+<div id="out"></div>
+
+<script>
+const out = document.getElementById('out');
+const STATUSES = new Set(['VERIFIED', 'REFUTED', 'INCONCLUSIVE', 'UNTESTED']);
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[ch]));
+}
+
+function render(data) {
+  let html = '';
+  for (const r of data.results) {
+    const status = STATUSES.has(r.verdict.status) ? r.verdict.status : 'UNTESTED';
+    html += `<div class="card">
+      <div class="status ${status}">${escapeHtml(status)}</div>
+      <div>${escapeHtml(r.claim.text)}</div>
+      <p>${escapeHtml(r.verdict.reason)}</p>`;
+    for (const e of r.evidence) {
+      html += `<div class="evidence">evidence <code>${escapeHtml(e.id)}</code> (${escapeHtml(e.agent)}): ${escapeHtml(e.summary)}</div>`;
+    }
+    for (const c of r.challenges) {
+      html += `<div class="evidence">adversary (${escapeHtml(c.severity)}): ${escapeHtml(c.reason)}</div>`;
+    }
+    html += '</div>';
+  }
+  html += `<div class="card"><strong>Agent trace</strong>`;
+  for (const t of data.trace) {
+    html += `<div class="trace">${escapeHtml(t.stage)} / ${escapeHtml(t.agent)}: ${escapeHtml(t.message)} (${escapeHtml(t.duration_ms)} ms)</div>`;
+  }
+  html += `<div class="trace">Ledger chain valid: ${escapeHtml(data.ledger_chain_valid)} (${escapeHtml(data.ledger.length)} receipts)</div></div>`;
+  out.innerHTML = html;
+}
+
+async function call(path, options) {
+  out.innerHTML = '<p>Running the court...</p>';
+  const res = await fetch(path, options);
+  render(await res.json());
+}
+
+document.getElementById('demo').onclick = () => call('/api/demo');
+document.getElementById('verify').onclick = () => call('/api/verify', {
+  method: 'POST',
+  headers: {'Content-Type': 'application/json'},
+  body: JSON.stringify({text: document.getElementById('text').value})
+});
+</script>
+</body>
+</html>
