@@ -32,6 +32,9 @@ ALLOWED_COMMANDS = tuple(
 
 OUTPUT_CAP = 4000
 CHECK_TIMEOUT_SECONDS = 30
+# file_contains reads at most this many bytes; a match beyond the cap is
+# reported as not found with the cap named, never silently missed.
+FILE_READ_CAP_BYTES = 1_000_000
 
 
 class ExtractorAgent:
@@ -141,13 +144,21 @@ class InvestigatorAgent:
                 return Evidence(
                     claim.id, self.name, f"File {check.target} not readable.", False
                 )
-            text = path.read_text(errors="replace")
+            with path.open("rb") as handle:
+                raw = handle.read(FILE_READ_CAP_BYTES + 1)
+            truncated = len(raw) > FILE_READ_CAP_BYTES
+            text = raw[:FILE_READ_CAP_BYTES].decode(errors="replace")
             ok = check.expect in text
+            note = (
+                f" (only the first {FILE_READ_CAP_BYTES} bytes were read)"
+                if truncated
+                else ""
+            )
             return Evidence(
                 claim.id,
                 self.name,
                 f"{check.target} {'contains' if ok else 'does not contain'} "
-                f"{check.expect!r}.",
+                f"{check.expect!r}.{note}",
                 ok,
             )
 

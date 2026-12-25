@@ -46,9 +46,9 @@ python -m proofcourt.server     # web UI + API on http://localhost:8000
 python -m unittest discover -s tests
 ```
 
-The test suite currently contains 17 tests covering the ledger,
+The test suite currently contains 20 tests covering the ledger,
 verdict rules, exact command allowlist, refused-command verdict,
-server input validation, UI escaping, and the end-to-end demo case.
+server input validation, UI escaping, rate limiting, and the end-to-end demo case.
 
 Set `PORT` to change the server port (hosting platforms usually inject
 it). Open the UI, run the demo case, or paste an agent report and see
@@ -105,6 +105,11 @@ More detail in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   are refused.
 - Each check has a timeout and an output cap. The API caps request
   body size.
+- `/api/demo` and `/api/verify` are rate limited per client address
+  (token bucket, burst 10, 10/minute refill, `429` with `Retry-After`;
+  tune with `PROOFCOURT_RATE_BURST` / `PROOFCOURT_RATE_PER_MINUTE`). It is
+  a single-process guard: behind multiple workers each worker limits
+  separately, which still bounds abuse.
 - No accounts, no database, no third-party packages. The whole system
   is Python standard library plus one HTML page, so it runs on a small
   free-tier host and on a low-spec laptop.
@@ -150,3 +155,12 @@ evidence-first verification workflows the author has explored before;
 no earlier code was copied into this repository. Standard library only,
 no third-party code to credit. The optional LLM extractor talks to
 whatever OpenAI-compatible endpoint the operator configures.
+
+## Portfolio status
+
+ProofCourt is maintained as a portfolio project. It is not submitted to
+the Zyrelyx hackathon: the prize was confirmed as infrastructure credits,
+not cash, so it stays a public demo and codebase rather than a competition
+entry. A walkthrough video pack (script, shot list, thumbnail text) is in
+[docs/VIDEO-PACK.md](docs/VIDEO-PACK.md); screenshots captured from the
+real local UI are in `screenshots/`.

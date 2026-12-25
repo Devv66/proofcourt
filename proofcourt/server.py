@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -23,6 +25,49 @@ STATIC = ROOT / "static"
 MAX_BODY = 64 * 1024
 MAX_CLAIMS = 20
 CHECK_KINDS = {"command", "file_exists", "file_contains"}
+
+
+class RateLimiter:
+    """Per-client token bucket for the expensive endpoints.
+
+    /api/demo and /api/verify can each spawn a test-runner subprocess, so
+    an open deployment must not let one client loop them. Default: burst
+    of 10, refilling 10 per minute, keyed by client address. Operators
+    can tune with PROOFCOURT_RATE_BURST and PROOFCOURT_RATE_PER_MINUTE.
+    This is a single-process guard, stated plainly: behind multiple
+    workers each worker limits separately, which still bounds abuse.
+    """
+
+    def __init__(self, burst: int | None = None, per_minute: float | None = None):
+        self.burst = burst if burst is not None else int(os.environ.get("PROOFCOURT_RATE_BURST", "10"))
+        rate = per_minute if per_minute is not None else float(os.environ.get("PROOFCOURT_RATE_PER_MINUTE", "10"))
+        self.refill_per_second = max(rate, 0.0) / 60.0
+        self._buckets: dict[str, tuple[float, float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, client: str, now: float | None = None) -> tuple[bool, int]:
+        """Return (allowed, retry_after_seconds)."""
+        moment = time.monotonic() if now is None else now
+        with self._lock:
+            tokens, updated = self._buckets.get(client, (float(self.burst), moment))
+            tokens = min(float(self.burst), tokens + (moment - updated) * self.refill_per_second)
+            if tokens >= 1.0:
+                self._buckets[client] = (tokens - 1.0, moment)
+                return True, 0
+            self._buckets[client] = (tokens, moment)
+            if self.refill_per_second <= 0:
+                return False, 60
+            retry = int((1.0 - tokens) / self.refill_per_second) + 1
+            return False, retry
+
+    def reset(self) -> None:
+        with self._lock:
+            self._buckets.clear()
+
+
+# Shared by the standalone server and the WSGI entrypoint so both enforce
+# the same limit in one process.
+RATE_LIMITER = RateLimiter()
 
 
 def parse_content_length(raw: str | None) -> int:
@@ -129,13 +174,26 @@ def run_verification(payload: dict) -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send_json(self, data: dict, status: int = 200) -> None:
+    def _send_json(self, data: dict, status: int = 200, retry_after: int = 0) -> None:
         body = json.dumps(data).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if retry_after:
+            self.send_header("Retry-After", str(retry_after))
         self.end_headers()
         self.wfile.write(body)
+
+    def _rate_limited(self) -> bool:
+        client = self.client_address[0] if self.client_address else "unknown"
+        allowed, retry_after = RATE_LIMITER.allow(client)
+        if allowed:
+            return False
+        self._send_json(
+            {"error": "rate limit exceeded, retry later"}, 429, retry_after=retry_after
+        )
+        return True
 
     def do_GET(self) -> None:
         if self.path in ("/", "/index.html"):
@@ -144,16 +202,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             self.wfile.write(body)
         elif self.path == "/api/health":
             self._send_json({"status": "ok", "service": "proofcourt"})
         elif self.path == "/api/demo":
+            if self._rate_limited():
+                return
             self._send_json(run_verification({}))
         else:
             self._send_json({"error": "not found"}, 404)
 
     def do_POST(self) -> None:
+        if self.path == "/api/verify" and self._rate_limited():
+            return
         if self.path != "/api/verify":
             self._send_json({"error": "not found"}, 404)
             return

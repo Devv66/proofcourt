@@ -202,6 +202,25 @@ class ServerValidationTests(unittest.TestCase):
         )
 
 
+class FileContainsCapTests(unittest.TestCase):
+    def test_match_beyond_read_cap_is_reported_not_silently_missed(self):
+        import tempfile
+
+        from proofcourt.agents import FILE_READ_CAP_BYTES
+
+        with tempfile.TemporaryDirectory() as tmp:
+            big = Path(tmp) / "big.txt"
+            big.write_bytes(b"x" * (FILE_READ_CAP_BYTES + 10) + b"needle")
+            claim = Claim(
+                id="CLM-CAP",
+                text="needle is in big.txt",
+                check=CheckSpec("file_contains", "big.txt", "needle"),
+            )
+            evidence = InvestigatorAgent(Path(tmp)).investigate(claim)
+            self.assertFalse(evidence.passed)
+            self.assertIn("only the first", evidence.summary)
+
+
 class UiTests(unittest.TestCase):
     def test_dynamic_text_is_escaped_before_inner_html(self):
         page = (
@@ -228,3 +247,58 @@ class EndToEndTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RateLimitTests(unittest.TestCase):
+    def test_burst_is_allowed_then_429_with_retry_after(self):
+        from proofcourt.server import RateLimiter
+
+        limiter = RateLimiter(burst=3, per_minute=60)
+        for _ in range(3):
+            allowed, retry = limiter.allow("203.0.113.7", now=1000.0)
+            self.assertTrue(allowed)
+            self.assertEqual(retry, 0)
+        allowed, retry = limiter.allow("203.0.113.7", now=1000.0)
+        self.assertFalse(allowed)
+        self.assertGreaterEqual(retry, 1)
+        # A different client has its own bucket.
+        allowed, _ = limiter.allow("203.0.113.8", now=1000.0)
+        self.assertTrue(allowed)
+        # Tokens refill with time: 60/minute is one per second.
+        allowed, _ = limiter.allow("203.0.113.7", now=1001.5)
+        self.assertTrue(allowed)
+
+    def test_wsgi_verify_is_rate_limited(self):
+        import io
+        import json as json_module
+
+        import wsgi
+        from proofcourt.server import RATE_LIMITER
+
+        RATE_LIMITER.reset()
+        try:
+            body = json_module.dumps({"text": "Tests pass."}).encode()
+            statuses = []
+            retry_headers = []
+            for _ in range(12):
+                environ = {
+                    "REQUEST_METHOD": "POST",
+                    "PATH_INFO": "/api/verify",
+                    "CONTENT_LENGTH": str(len(body)),
+                    "REMOTE_ADDR": "198.51.100.9",
+                    "wsgi.input": io.BytesIO(body),
+                }
+                captured = {}
+
+                def start_response(status, headers):
+                    captured["status"] = status
+                    captured["headers"] = dict(headers)
+
+                b"".join(wsgi.application(environ, start_response))
+                statuses.append(captured["status"])
+                retry_headers.append(captured["headers"].get("Retry-After"))
+            self.assertTrue(all(s.startswith("200") for s in statuses[:10]), statuses)
+            self.assertTrue(statuses[10].startswith("429"), statuses)
+            self.assertIsNotNone(retry_headers[10])
+        finally:
+            RATE_LIMITER.reset()
